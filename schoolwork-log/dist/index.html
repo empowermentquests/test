@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#242b62">
+  <meta name="description" content="Log school assignments and keep track of what's due.">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <title>Schoolwork Log</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f1f2fa; color: #202449; font: 1rem/1.5 system-ui, sans-serif }
+    main { width: min(100% - 2rem, 68rem); margin: 2rem auto }
+    header { background: #242b62; color: white; border-radius: 1.5rem; padding: clamp(1.5rem, 5vw, 3rem); display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap }
+    h1, h2, p { margin: 0 }
+    h1 { font-size: clamp(2.25rem, 6vw, 4rem); line-height: 1.1; letter-spacing: -.05em }
+    header p { color: #dce1ff; margin-top: .7rem }
+    h2 { font-size: 1.25rem; letter-spacing: -.025em }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr); align-items: start; gap: 1.25rem; margin-top: 1.25rem }
+    section { background: white; border: 1px solid #daddee; border-radius: 1.25rem; padding: clamp(1rem, 3vw, 1.6rem) }
+    form { display: grid; gap: .85rem; margin-top: 1rem }
+    label { display: grid; gap: .3rem; font-weight: 650; font-size: .9rem }
+    input, textarea, button { font: inherit }
+    input:not([type=checkbox]), textarea { width: 100%; min-width: 0; padding: .65rem .75rem; border-radius: .6rem; border: 1px solid #aeb4cd; background: #fbfbff; color: inherit }
+    textarea { resize: vertical }
+    button { cursor: pointer; border: 1px solid #cdd1e5; border-radius: .6rem; background: white; color: #282d64; padding: .55rem .8rem; font-weight: 650 }
+    .primary, button[aria-pressed=true] { background: #4940ae; border-color: #4940ae; color: white }
+    :focus-visible { outline: 3px solid #7770e1; outline-offset: 3px }
+    .actions, .filters, .list-heading { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center }
+    .list-heading { justify-content: space-between }
+    .filters { margin-top: 1rem }
+    .filters button, .item button { font-size: .875rem }
+    .muted { color: #535975; font-size: .9rem }
+    ul { padding: 0; margin: 1rem 0 0; list-style: none }
+    .empty { border: 1px dashed #bfc4db; border-radius: .75rem; padding: 2rem 1rem; text-align: center }
+    .item { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .75rem; border-top: 1px solid #e1e3ef; padding: .9rem 0; overflow-wrap: anywhere }
+    .item input { width: 1.15rem; height: 1.15rem; margin: .2rem 0; accent-color: #4940ae }
+    .item .actions { margin-top: .5rem }
+    .done strong { text-decoration: line-through }
+    .notes { white-space: pre-wrap; margin-top: .3rem }
+    .overdue, #error { color: #a1263b }
+    footer { margin-top: 1rem; text-align: center }
+    [hidden] { display: none !important }
+    @media (max-width: 720px) { main { margin-top: 1rem } .layout { grid-template-columns: 1fr } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>Schoolwork Log</h1><p>Keep homework, projects, and deadlines in one place.</p></div>
+      <button id="install" hidden>Install app</button>
+    </header>
+    <div class="layout">
+      <section aria-labelledby="form-title">
+        <h2 id="form-title">Log an assignment</h2>
+        <form id="assignment-form">
+          <label>Assignment<input name="title" required maxlength="120" placeholder="e.g. Chapter 5 worksheet"></label>
+          <label>Subject<input name="subject" maxlength="60" placeholder="e.g. Math"></label>
+          <label>Due date<input name="due" type="date"></label>
+          <label>Notes<textarea name="notes" rows="3" maxlength="1000" placeholder="Instructions or pages to read"></textarea></label>
+          <div class="actions">
+            <button class="primary" id="save">Add assignment</button>
+            <button type="button" id="cancel" hidden>Cancel</button>
+          </div>
+          <p id="error" role="alert" hidden></p>
+        </form>
+      </section>
+      <section aria-labelledby="list-title">
+        <div class="list-heading"><h2 id="list-title" tabindex="-1">Assignments</h2><p id="count" class="muted" aria-live="polite"></p></div>
+        <div class="filters" role="group" aria-label="Filter assignments">
+          <button data-filter="all" aria-pressed="true">All</button>
+          <button data-filter="open" aria-pressed="false">To do</button>
+          <button data-filter="done" aria-pressed="false">Done</button>
+        </div>
+        <ul id="assignments"></ul>
+      </section>
+    </div>
+    <footer class="muted">Assignments are saved in this browser.</footer>
+  </main>
+  <script>
+    const key = 'schoolwork-log-v1';
+    const form = document.querySelector('#assignment-form');
+    const list = document.querySelector('#assignments');
+    const error = document.querySelector('#error');
+    const cancel = document.querySelector('#cancel');
+    const filters = [...document.querySelectorAll('[data-filter]')];
+    const fields = ['title', 'subject', 'due', 'notes'];
+    const titleInput = form.elements.namedItem('title');
+    let assignments = [];
+    let filter = 'all';
+    let editing = null;
+
+    function showError(message) {
+      error.textContent = message;
+      error.hidden = !message;
+    }
+
+    function readAssignments() {
+      const data = JSON.parse(localStorage.getItem(key) ?? '[]');
+      if (!Array.isArray(data)) throw new Error('Invalid assignment data');
+      return data;
+    }
+
+    function load() {
+      try {
+        assignments = readAssignments();
+        showError('');
+      } catch {
+        showError('Saved assignments could not be loaded.');
+      }
+    }
+
+    function commit(change) {
+      try {
+        const next = change(readAssignments());
+        localStorage.setItem(key, JSON.stringify(next));
+        assignments = next;
+        showError('');
+        render();
+        return true;
+      } catch {
+        showError('The change could not be saved in this browser.');
+        return false;
+      }
+    }
+
+    function element(tag, text, className) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    function setEditing(item) {
+      editing = item?.id ?? null;
+      for (const field of fields) form.elements.namedItem(field).value = item?.[field] ?? '';
+      titleInput.setCustomValidity('');
+      document.querySelector('#form-title').textContent = item ? 'Edit assignment' : 'Log an assignment';
+      document.querySelector('#save').textContent = item ? 'Save changes' : 'Add assignment';
+      cancel.hidden = !item;
+      titleInput.focus();
+    }
+
+    function render(focusId) {
+      const done = assignments.filter(item => item.done).length;
+      document.querySelector('#count').textContent = `${assignments.length - done} to do · ${done} done`;
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const visible = assignments.filter(item => filter === 'all' || (filter === 'done' ? item.done : !item.done));
+      visible.sort((a, b) => Number(a.done) - Number(b.done) || (a.due || '~').localeCompare(b.due || '~'));
+      list.replaceChildren();
+      if (!visible.length) {
+        const messages = { all: 'No assignments yet. Add one to get started.', open: 'No assignments to do.', done: 'No completed assignments yet.' };
+        list.append(element('li', messages[filter], 'empty muted'));
+      }
+      let focusTarget;
+      for (const item of visible) {
+        const row = element('li', '', item.done ? 'item done' : 'item');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = item.done;
+        checkbox.setAttribute('aria-label', `Mark ${item.title} as ${item.done ? 'to do' : 'done'}`);
+        if (focusId === item.id) focusTarget = checkbox;
+        checkbox.addEventListener('change', () => {
+          const checked = checkbox.checked;
+          if (commit(current => current.map(entry => entry.id === item.id ? { ...entry, done: checked } : entry))) {
+            render(item.id);
+          } else {
+            checkbox.checked = item.done;
+          }
+        });
+        const details = element('div', '');
+        details.append(element('strong', item.title));
+        const due = item.due && new Date(item.due + 'T00:00:00');
+        const overdue = due && due < today && !item.done;
+        const dateLabel = due && `${overdue ? 'Overdue' : 'Due'} ${due.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+        details.append(element('p', [item.subject, dateLabel].filter(Boolean).join(' · ') || 'No subject or due date', overdue ? 'muted overdue' : 'muted'));
+        if (item.notes) details.append(element('p', item.notes, 'notes'));
+        const actions = element('div', '', 'actions');
+        const edit = element('button', 'Edit');
+        const remove = element('button', 'Delete');
+        edit.setAttribute('aria-label', `Edit ${item.title}`);
+        remove.setAttribute('aria-label', `Delete ${item.title}`);
+        edit.addEventListener('click', () => setEditing(item));
+        remove.addEventListener('click', () => {
+          if (!confirm(`Delete “${item.title}”?`)) return;
+          if (commit(current => current.filter(entry => entry.id !== item.id))) {
+            if (editing === item.id) setEditing(null);
+            else document.querySelector('#list-title').focus();
+          }
+        });
+        actions.append(edit, remove);
+        details.append(actions);
+        row.append(checkbox, details);
+        list.append(row);
+      }
+      if (focusId) (focusTarget ?? document.querySelector('#list-title')).focus();
+    }
+
+    function setFilter(next) {
+      filter = next;
+      for (const button of filters) button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
+      render();
+    }
+
+    titleInput.addEventListener('input', () => titleInput.setCustomValidity(''));
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const entry = Object.fromEntries(fields.map(field => [field, form.elements.namedItem(field).value.trim()]));
+      if (!entry.title) {
+        titleInput.setCustomValidity('Enter an assignment name.');
+        titleInput.reportValidity();
+        return;
+      }
+      const isNew = editing === null;
+      const id = editing ?? globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random();
+      if (commit(current => isNew
+        ? [{ ...entry, id, done: false }, ...current]
+        : current.map(item => item.id === id ? { ...item, ...entry } : item))) {
+        if (isNew && filter === 'done') setFilter('open');
+        setEditing(null);
+      }
+    });
+    cancel.addEventListener('click', () => setEditing(null));
+    for (const button of filters) button.addEventListener('click', () => setFilter(button.dataset.filter));
+    addEventListener('storage', event => {
+      if (event.key === key || event.key === null) {
+        load();
+        if (editing && !assignments.some(item => item.id === editing)) setEditing(null);
+        render();
+      }
+    });
+    load();
+    render();
+
+    const install = document.querySelector('#install');
+    let installPrompt;
+    addEventListener('beforeinstallprompt', event => {
+      event.preventDefault();
+      installPrompt = event;
+      install.hidden = false;
+    });
+    install.addEventListener('click', async () => {
+      const prompt = installPrompt;
+      installPrompt = null;
+      install.hidden = true;
+      await prompt?.prompt();
+    });
+    addEventListener('appinstalled', () => { install.hidden = true; installPrompt = null; });
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Offline setup failed', error));
+    }
+  </script>
+</body>
+</html>
